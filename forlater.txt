@@ -1,0 +1,12 @@
+# pip install google-genai for free but catch is only 250 req per day
+# from google import genai
+
+# # Initialize the client
+# ai_client = genai.Client() # Picks up GEMINI_API_KEY from environment
+
+# # ... inside your fastapi endpoint (Note: genai uses sync by default, or client.aio for async):
+# response = await ai_client.aio.models.generate_content(
+#     model='gemini-2.5-flash',
+#     contents=user_content,
+# )
+# ai_generated_text = response.text

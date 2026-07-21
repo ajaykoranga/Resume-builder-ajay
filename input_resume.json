@@ -1,0 +1,9 @@
+{
+    "name": "Ajay",
+    "target_role": "Lead Engineer",
+    "skills": {
+        "Python": 5,
+        "React": 5,
+        "NodeJS": 5
+    }
+}

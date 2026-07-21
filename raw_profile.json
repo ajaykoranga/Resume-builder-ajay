@@ -1,0 +1,10 @@
+{
+    "name": "Alex Singh",
+    "target_role": "Lead Software Engineer",
+    "skills": {
+        "Python": 5,
+        "React": 5,
+        "NodeJS": 4,
+        "Docker": 2
+    }
+}
