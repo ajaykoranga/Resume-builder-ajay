@@ -11,8 +11,8 @@ class Issue(BaseModel):
     severity: str
     description: str
     suggestion: str
-    # source_text: Optional[str] = None
     original_text: str | None = None
+    field_path: str | None = None
 
 
 class CategoryScore(BaseModel):

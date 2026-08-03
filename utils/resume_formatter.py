@@ -2,12 +2,6 @@ from schemas.resume_structure import StructuredResume
 
 
 def format_structured_resume(data: StructuredResume) -> str:
-    """
-    Deterministically renders StructuredResume into a flat text block, used
-    for chunking/embedding (RAG search only - /search, /ask-resume). This is
-    intentionally NOT an LLM call: raw_text must be a pure function of
-    structured_data so the two can never disagree about what the resume says.
-    """
     lines: list[str] = []
 
     lines.append(data.contact.name)
@@ -31,6 +25,8 @@ def format_structured_resume(data: StructuredResume) -> str:
         lines.append("EXPERIENCE")
         for exp in data.experience:
             header = f"{exp.title}, {exp.company}"
+            if exp.location:
+                header += f" ({exp.location})"
             dates = " - ".join(d for d in [exp.start_date, exp.end_date] if d)
             if dates:
                 header += f" ({dates})"
@@ -54,9 +50,13 @@ def format_structured_resume(data: StructuredResume) -> str:
                 lines.append(f"GPA: {edu.gpa}")
             lines.append("")
 
-    if data.skills:
+    if data.skill_groups:
         lines.append("SKILLS")
-        lines.append(", ".join(data.skills))
+        for group in data.skill_groups:
+            prefix = f"{group.category}"
+            if group.proficiency:
+                prefix += f" ({group.proficiency})"
+            lines.append(f"{prefix}: " + ", ".join(group.items))
         lines.append("")
 
     if data.projects:
@@ -67,5 +67,24 @@ def format_structured_resume(data: StructuredResume) -> str:
             if proj.technologies:
                 lines.append("Technologies: " + ", ".join(proj.technologies))
             lines.append("")
+
+    if data.awards:
+        lines.append("AWARDS")
+        for award in data.awards:
+            line = award.title
+            if award.issuer:
+                line += f", {award.issuer}"
+            if award.date:
+                line += f" ({award.date})"
+            lines.append(line)
+        lines.append("")
+
+    if data.languages:
+        lines.append("LANGUAGES")
+        lines.append(", ".join(
+            f"{l.language} ({l.proficiency})" if l.proficiency else l.language
+            for l in data.languages
+        ))
+        lines.append("")
 
     return "\n".join(lines).strip()

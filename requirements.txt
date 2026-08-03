@@ -11,3 +11,36 @@ starlette==1.1.0
 typing-inspection==0.4.2
 typing_extensions==4.15.0
 uvicorn==0.48.0
+
+
+
+# --- Web framework ---
+fastapi
+uvicorn[standard]
+python-multipart          # required by FastAPI for UploadFile/File(...) form parsing
+
+# --- Data validation ---
+pydantic
+email-validator            # required for pydantic's EmailStr (used in auth schemas)
+
+# --- Environment / config ---
+python-dotenv
+
+# --- Database (MongoDB Atlas) ---
+motor                      # async Mongo driver
+certifi                    # TLS CA bundle, passed to motor client
+
+# --- LLM ---
+groq
+
+# --- File parsing (resume upload) ---
+pypdf
+python-docx
+
+# --- Embeddings (RAG) ---
+sentence-transformers
+numpy
+
+# --- Auth ---
+bcrypt
+python-jose[cryptography]  # JWT encode/decode

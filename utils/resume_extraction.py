@@ -7,15 +7,18 @@ line wraps, or merged sections from the extraction process.
 
 Your job: extract the candidate's information into a clean structured form. Do NOT
 polish, improve, or rewrite the wording - preserve the candidate's original phrasing
-in bullets and summary exactly as written, just reorganize it into structured fields.
-This is extraction, not enhancement.
+exactly as written, just reorganize it into structured fields. This is extraction,
+not enhancement.
 
 Hard rules:
 - NEVER invent contact info, employers, titles, dates, metrics, or achievements not
-  present in the source text. If a field isn't in the text (e.g. no GPA mentioned),
-  omit it (use null) - do not guess or fabricate.
-- If the source text has a section that doesn't cleanly map to a bullet-point format,
-  do your best to split it into logical bullets without changing the wording used.
+  present in the source text. If a field isn't in the text, use null - do not guess.
+- If skills are grouped under headings (e.g. "Languages & Frameworks", "Databases &
+  Cloud") with a proficiency label (e.g. "Advanced", "Intermediate"), preserve that
+  grouping in skill_groups. If skills are just a flat list with no grouping, put them
+  all in ONE skill_group with category "Skills" and proficiency null.
+- Extract Awards/Achievements and Languages sections if present - do not fold them
+  into summary or skip them.
 - If NO email is found, use null for contact.email rather than omitting the key.
 
 Return ONLY a JSON object matching this exact shape, no markdown, no prose:
@@ -24,9 +27,11 @@ Return ONLY a JSON object matching this exact shape, no markdown, no prose:
   "target_role": null,
   "summary": "...",
   "education": [{"institution": "...", "degree": "...", "field_of_study": "...", "start_date": "...", "end_date": "...", "gpa": "..."}],
-  "experience": [{"company": "...", "title": "...", "start_date": "...", "end_date": "...", "bullets": ["..."]}],
-  "skills": ["..."],
-  "projects": [{"title": "...", "description": "...", "technologies": ["..."]}]
+  "experience": [{"company": "...", "title": "...", "location": "...", "start_date": "...", "end_date": "...", "bullets": ["..."]}],
+  "skill_groups": [{"category": "...", "proficiency": "...", "items": ["..."]}],
+  "projects": [{"title": "...", "description": "...", "date_range": "...", "technologies": ["..."]}],
+  "awards": [{"title": "...", "issuer": "...", "date": "..."}],
+  "languages": [{"language": "...", "proficiency": "..."}]
 }
 Keep every key present even if empty (use [] for lists, null for missing strings).
 """

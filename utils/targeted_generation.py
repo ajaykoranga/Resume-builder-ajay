@@ -1,7 +1,9 @@
 import json
 import asyncio
+from schemas.resume_structure import StructuredResume
+from utils.resume_formatter import format_structured_resume
 
-TARGETING_SYSTEM_PROMPT = """You are an expert resume writer specializing in tailoring resumes for
+TARGETING_SYSTEM_PROMPT_TEXT = """You are an expert resume writer specializing in tailoring resumes for
 specific target roles. You will be given a candidate's full resume text and a target role.
 
 Your job:
@@ -32,68 +34,130 @@ Return ONLY a JSON object of this exact shape, no markdown, no prose:
 }
 """
 
+TARGETING_SYSTEM_PROMPT_STRUCTURED = """You are an expert resume writer specializing in tailoring resumes for
+specific target roles. You will be given a candidate's resume as STRUCTURED JSON data
+and a target role.
 
-async def generate_targeted_resume(ai_client, raw_text: str, target_role: str) -> dict:
+Your job:
+1. Return a REWRITTEN version of the SAME structured shape, reordered/reworded/
+   emphasized toward the target role. You may reorder experience/project entries and
+   bullets, reword for emphasis, reorder skill_groups to put role-relevant categories
+   first, and trim clearly irrelevant bullets - but the JSON shape must stay identical.
+2. Return a short list explaining what changed and why.
+
+Hard rules - do not break these:
+- NEVER invent new employers, titles, dates, tools, metrics, achievements, awards,
+  or languages not already present or clearly implied in the input JSON.
+- Do NOT add or remove education, awards, or language entries - these are fixed
+  facts about the candidate, not things to tailor. You MAY reorder skill_groups
+  (put more relevant categories first) but do not invent new skills, drop existing
+  skills, or remove entire categories.
+- Every skill_group in your output MUST have all three keys: "category" (string),
+  "proficiency" (string or null), and "items" (array of strings) - copy these
+  directly from the input's skill_groups, just reordered/regrouped, never blank.
+- Every fact in the output must be traceable back to the input. Emphasis and
+  wording can change; the underlying facts cannot.
+- If the resume genuinely has little relevant to the target role, say so honestly
+  in emphasis_summary rather than fabricating relevant-sounding content.
+
+Return ONLY a JSON object matching this EXACT shape - every field name below must
+match exactly, do not rename or omit any of them:
+{
+  "structured_data": {
+    "contact": {"name": "...", "email": "...", "phone": "...", "location": "...", "linkedin": "...", "portfolio": "..."},
+    "target_role": "...",
+    "summary": "...",
+    "education": [{"institution": "...", "degree": "...", "field_of_study": "...", "start_date": "...", "end_date": "...", "gpa": "..."}],
+    "experience": [{"company": "...", "title": "...", "location": "...", "start_date": "...", "end_date": "...", "bullets": ["..."]}],
+    "skill_groups": [{"category": "...", "proficiency": "...", "items": ["...", "..."]}],
+    "projects": [{"title": "...", "description": "...", "date_range": "...", "technologies": ["..."]}],
+    "awards": [{"title": "...", "issuer": "...", "date": "..."}],
+    "languages": [{"language": "...", "proficiency": "..."}]
+  },
+  "emphasis_summary": [
+    {"item": "...", "action": "emphasized" | "de-emphasized" | "reordered" | "reworded", "reason": "..."}
+  ]
+}
+"""
+
+
+async def generate_targeted_resume_structured(ai_client, structured: StructuredResume, target_role: str) -> dict:
     """
-    Rewrites the full resume text with emphasis shifted toward a SINGLE target role,
-    and returns a human-readable summary of what changed and why. Operates on
-    raw full text (not $vectorSearch chunks) for the same reason /analyze-resume
-    does: there's no natural query vector for "everything relevant to this role" -
-    the LLM needs to see the whole document to judge overall fit and reordering.
+    Structured-input/output version: takes the candidate's StructuredResume,
+    returns a NEW StructuredResume re-emphasized for target_role, plus a
+    change summary. Preferred path whenever the source resume has structured
+    data - keeps the tailored version's data queryable/editable/previewable
+    exactly like the original, instead of degrading to a flat text blob.
+    """
+    user_content = json.dumps(structured.model_dump(), indent=2)
 
-    This function is intentionally unaware of multi-role generation - it does one
-    role, one Groq call, full stop. generate_multi_role_resumes() below is what
-    calls this multiple times. Keeping this function single-purpose means it stays
-    simple to test and reason about on its own, and multi-role support is just
-    orchestration on top, not a rewrite of the core logic.
+    response = await ai_client.chat.completions.create(
+        model="llama-3.3-70b-versatile",
+        temperature=0.3,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": TARGETING_SYSTEM_PROMPT_STRUCTURED},
+            {"role": "user", "content": f"Target role: {target_role}\n\nResume data:\n\n{user_content}"},
+        ],
+    )
+
+    data = json.loads(response.choices[0].message.content)
+    new_structured = StructuredResume(**data["structured_data"])
+
+    return {
+        "target_role": target_role,
+        "structured_data": new_structured,
+        # deterministic, not LLM-written
+        "tailored_resume": format_structured_resume(new_structured),
+        "emphasis_summary": data.get("emphasis_summary", []),
+    }
+
+
+async def generate_targeted_resume_from_text(ai_client, raw_text: str, target_role: str) -> dict:
+    """
+    LEGACY fallback: used for resumes with no structured_data (e.g. extraction
+    failed on upload, or a pre-Phase-2 document). Produces structured_data: None
+    in its result, so the frontend knows to fall back to a text-only display.
     """
     response = await ai_client.chat.completions.create(
         model="llama-3.3-70b-versatile",
         temperature=0.3,
         response_format={"type": "json_object"},
         messages=[
-            {"role": "system", "content": TARGETING_SYSTEM_PROMPT},
+            {"role": "system", "content": TARGETING_SYSTEM_PROMPT_TEXT},
             {"role": "user", "content": f"Target role: {target_role}\n\nResume text:\n\n{raw_text}"},
         ],
     )
 
     data = json.loads(response.choices[0].message.content)
-
     return {
         "target_role": target_role,
+        "structured_data": None,
         "tailored_resume": data.get("tailored_resume", raw_text),
         "emphasis_summary": data.get("emphasis_summary", []),
     }
 
 
-async def generate_multi_role_resumes(ai_client, raw_text: str, target_roles: list[str]) -> list[dict]:
+async def generate_multi_role_resumes(ai_client, resume_doc: dict, target_roles: list[str]) -> list[dict]:
     """
-    Runs generate_targeted_resume() once per role, CONCURRENTLY rather than in a
-    sequential loop.
-
-    Why this matters: each Groq call for a single role takes some amount of wall-clock
-    time (network + model generation, roughly 1-3 seconds depending on resume length).
-    If we awaited them one at a time in a for-loop, N roles would take roughly N times
-    as long - 3 roles = 3x the wait for the user.
-
-    Because the calls are fully independent (role B's request doesn't depend on role
-    A's response in any way), asyncio.gather() lets Python send all N requests out
-    at (essentially) the same time and wait for whichever finishes last - so 3 roles
-    takes roughly the same wall-clock time as 1 role, not 3x. This is the core benefit
-    of async I/O: while we're waiting on Groq's network response for role A, the event
-    loop is free to also be waiting on role B and role C at the same time, since none
-    of them require Python to be doing active work while waiting.
-
-    Contrast this with the single BATCHED call used in enhancement.py (one prompt,
-    all issues at once) - that was a genuinely different design choice for a genuinely
-    different reason: enhancement issues are usually short line-level edits where
-    consistency of tone across many small rewrites matters more than isolation, and
-    batching also meant fewer/cheaper calls. Here we deliberately chose isolation
-    (separate calls) for quality, and get the speed back via concurrency instead of
-    batching.
+    Runs one generation per role CONCURRENTLY (asyncio.gather) - N roles takes
+    roughly the same wall-clock time as 1, since the calls are fully
+    independent. Picks the structured or legacy path ONCE based on whether
+    resume_doc has structured_data, then applies that same path to every role.
     """
-    tasks = [
-        generate_targeted_resume(ai_client, raw_text, role)
-        for role in target_roles
-    ]
+    structured_raw = resume_doc.get("structured_data")
+
+    if structured_raw:
+        structured = StructuredResume(**structured_raw)
+        tasks = [
+            generate_targeted_resume_structured(ai_client, structured, role)
+            for role in target_roles
+        ]
+    else:
+        tasks = [
+            generate_targeted_resume_from_text(
+                ai_client, resume_doc["raw_text"], role)
+            for role in target_roles
+        ]
+
     return await asyncio.gather(*tasks)

@@ -1,4 +1,6 @@
 from pydantic import BaseModel
+from typing import Optional
+from schemas.resume_structure import StructuredResume
 
 
 class GenerateTargetedResumeRequest(BaseModel):
@@ -17,7 +19,10 @@ class TargetedResumeResult(BaseModel):
     # id of the NEW persisted version (not the original resume_id)
     resume_id: str
     target_role: str
+    # always present (rendered text, for display/search)
     tailored_resume: str
+    # present only when source resume had structure
+    structured_data: Optional[StructuredResume] = None
     emphasis_summary: list[EmphasisChange]
 
 

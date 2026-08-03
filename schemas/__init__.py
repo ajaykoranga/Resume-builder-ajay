@@ -33,6 +33,9 @@ from .suggestions import (
     SkillSuggestion,
     ProjectSuggestion,
     SuggestAdditionsResponse,
+    AcceptSkillSuggestionRequest,
+    AcceptProjectSuggestionRequest,
+    AcceptSuggestionResponse
 )
 
 from .versioning import (
@@ -51,6 +54,15 @@ from .resume_structure import (
     ExperienceItem,
     ProjectItem,
     StructuredResume,
+    SkillGroup,
+    AwardItem,
+    LanguageItem
+)
+
+from .resume_updates import (
+    FieldUpdate,
+    ApplyResumeUpdatesRequest,
+    ApplyResumeUpdatesResponse
 )
 __all__ = [
     "ExperienceRequest",
@@ -93,4 +105,13 @@ __all__ = [
     "ExperienceItem",
     "ProjectItem",
     "StructuredResume",
+    "FieldUpdate",
+    "ApplyResumeUpdatesRequest",
+    "ApplyResumeUpdatesResponse",
+    "AcceptSkillSuggestionRequest",
+    "AcceptProjectSuggestionRequest",
+    "AcceptSuggestionResponse",
+    "SkillGroup",
+    "AwardItem",
+    "LanguageItem"
 ]

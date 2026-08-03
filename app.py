@@ -37,6 +37,10 @@ from utils.resume_formatter import format_structured_resume
 from utils.resume_extraction import extract_structured_resume
 from utils.resume_formatter import format_structured_resume
 
+from utils.resume_field_locator import locate_field_path
+
+from utils.resume_field_locator import apply_field_update
+from utils.resume_storage import persist_structured_update
 
 # --- Pydantic Schemas ---
 from schemas import (
@@ -70,7 +74,18 @@ from schemas import (
     AuthResponse,
     CreateResumeFromScratchRequest,
     CreateResumeFromScratchResponse,
-    ResumeDetailResponse
+    ResumeDetailResponse,
+    StructuredResume,
+    ProjectItem,
+    FieldUpdate,
+    ApplyResumeUpdatesRequest,
+    ApplyResumeUpdatesResponse,
+    AcceptSkillSuggestionRequest,
+    AcceptProjectSuggestionRequest,
+    AcceptSuggestionResponse,
+    SkillGroup,
+    AwardItem,
+    LanguageItem
 )
 
 app = FastAPI()
@@ -139,59 +154,6 @@ async def generate_ai_summary(payload: ExperienceRequest, authorized: bool = Dep
         executive_pitch=ai_data.get("executive_pitch", "No pitch generated."),
         key_metrics=ai_data.get("key_metrics", [])
     )
-
-
-@app.post("/upload-resume", response_model=ProcessingResponse)
-async def upload_resume(
-    file: UploadFile = File(...),
-    current_user: dict = Depends(get_current_user),
-):
-    filename = file.filename
-    file_byte = await file.read()
-    extracted_text = ""
-
-    if filename.endswith(".pdf"):
-        pdf_reader = pypdf.PdfReader(io.BytesIO(file_byte))
-        for page in pdf_reader.pages:
-            extracted_text += page.extract_text() + "\n"
-    elif filename.endswith(".docx"):
-        doc = docx.Document(io.BytesIO(file_byte))
-        for para in doc.paragraphs:
-            text = para.text.strip()
-            if text:
-                extracted_text += text + "\n"
-    else:
-        raise HTTPException(
-            status_code=400, detail="Unsupported file type. Please upload a PDF or DOCX file.")
-
-    structured_chunks = split_text_into_chunks(
-        extracted_text, chunk_size=500, chunk_overlap=100)
-    chunk_vectors = generate_embeddings_for_chunks(structured_chunks)
-
-    resume_doc = {
-        "_id": str(uuid.uuid4()),
-        "user_id": current_user["_id"],
-        "filename": filename,
-        "raw_text": extracted_text,
-        "chunks": [
-            {
-                "index": chunk.chunk_index,
-                "text": chunk.text,
-                "embedding": vector,
-            }
-            for chunk, vector in zip(structured_chunks, chunk_vectors)
-        ],
-        "created_at": datetime.now(timezone.utc),
-    }
-
-    await resumes_collection.insert_one(resume_doc)
-
-    return {
-        "resume_id": resume_doc["_id"],
-        "filename": filename,
-        "total_chunks": len(structured_chunks),
-        "chunks": [chunk.model_dump() for chunk in structured_chunks],
-    }
 
 
 @app.post("/search", response_model=SearchResponse)
@@ -286,23 +248,25 @@ async def list_my_resumes(current_user: dict = Depends(get_current_user)):
 
 
 @app.post("/analyze-resume", response_model=AnalyzeResumeResponse)
-async def analyze_resume(payload: AnalyzeResumeRequest, current_user: dict = Depends(get_current_user),):
-    resume_doc = await resumes_collection.find_one({
-        "_id": payload.resume_id,
-        "user_id": current_user["_id"],
-    })
-    if not resume_doc:
-        raise HTTPException(status_code=404, detail="Resume not found.")
+async def analyze_resume(payload: AnalyzeResumeRequest, current_user: dict = Depends(get_current_user)):
+    resume_doc = await get_owned_resume(payload.resume_id, current_user)
 
     raw_text = resume_doc["raw_text"]
-
-    # Rules run first: instant, free, no network call
     rule_results = run_rule_checks(raw_text)
-
-    # LLM only judges what rules can't: clarity + impact
     llm_results = await run_llm_checks(ai_client, raw_text)
 
     all_issues = rule_results["issues"] + llm_results["issues"]
+
+    # NEW: attach field_path so enhance/apply knows where each issue lives
+    structured_obj = (
+        StructuredResume(**resume_doc["structured_data"])
+        if resume_doc.get("structured_data") else None
+    )
+    if structured_obj:
+        for issue in all_issues:
+            if issue.get("original_text"):
+                issue["field_path"] = locate_field_path(
+                    structured_obj, issue["original_text"])
 
     category_scores = {
         "ats_fit": rule_results["scores"]["ats_fit"],
@@ -315,9 +279,7 @@ async def analyze_resume(payload: AnalyzeResumeRequest, current_user: dict = Dep
     return {
         "resume_id": payload.resume_id,
         "overall_score": overall_score,
-        "category_scores": [
-            {"category": k, "score": v} for k, v in category_scores.items()
-        ],
+        "category_scores": [{"category": k, "score": v} for k, v in category_scores.items()],
         "issues": all_issues,
         "word_count": rule_results["word_count"],
     }
@@ -341,6 +303,7 @@ async def enhance_resume(payload: EnhanceResumeRequest, current_user: dict = Dep
             "original_text": issue.original_text,
             "enhanced_text": enhanced_text,
             "description": issue.description,
+            "field_path": issue.field_path,
         }
         for issue, enhanced_text in zip(payload.issues, enhanced_texts)
     ]
@@ -352,19 +315,17 @@ async def enhance_resume(payload: EnhanceResumeRequest, current_user: dict = Dep
 
 
 @app.post("/generate-targeted-resume", response_model=GenerateTargetedResumeResponse)
-async def generate_targeted_resume_endpoint(payload: GenerateTargetedResumeRequest, current_user: dict = Depends(get_current_user),):
-    # resume_doc = await resumes_collection.find_one({"_id": payload.resume_id})
+async def generate_targeted_resume_endpoint(
+    payload: GenerateTargetedResumeRequest,
+    current_user: dict = Depends(get_current_user),
+):
     resume_doc = await get_owned_resume(payload.resume_id, current_user)
-    if not resume_doc:
-        raise HTTPException(status_code=404, detail="Resume not found.")
 
     if not payload.target_roles:
         raise HTTPException(
             status_code=400, detail="At least one target_role is required.")
 
-    generated = await generate_multi_role_resumes(
-        ai_client, resume_doc["raw_text"], payload.target_roles
-    )
+    generated = await generate_multi_role_resumes(ai_client, resume_doc, payload.target_roles)
 
     results = []
     for item in generated:
@@ -375,18 +336,18 @@ async def generate_targeted_resume_endpoint(payload: GenerateTargetedResumeReque
             parent_resume_id=payload.resume_id,
             version_label=item["target_role"],
             user_id=current_user["_id"],
+            # <-- new, None for legacy path
+            structured_data=item["structured_data"],
         )
         results.append({
             "resume_id": saved["resume_id"],
             "target_role": item["target_role"],
             "tailored_resume": item["tailored_resume"],
+            "structured_data": item["structured_data"],
             "emphasis_summary": item["emphasis_summary"],
         })
 
-    return {
-        "resume_id": payload.resume_id,
-        "results": results,
-    }
+    return {"resume_id": payload.resume_id, "results": results}
 
 
 @app.post("/suggest-additions", response_model=SuggestAdditionsResponse)
@@ -576,6 +537,90 @@ async def get_resume(
         version_label=resume_doc.get("version_label"),
         parent_resume_id=resume_doc.get("parent_resume_id"),
         created_at=resume_doc["created_at"],
+    )
+
+
+@app.post("/apply-resume-updates", response_model=ApplyResumeUpdatesResponse)
+async def apply_resume_updates(
+    payload: ApplyResumeUpdatesRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    resume_doc = await get_owned_resume(payload.resume_id, current_user)
+    if not resume_doc.get("structured_data"):
+        raise HTTPException(
+            status_code=400, detail="This resume has no structured data to update.")
+
+    structured = StructuredResume(**resume_doc["structured_data"])
+
+    for update in payload.updates:
+        try:
+            structured = apply_field_update(
+                structured, update.field_path, update.new_text)
+        except (ValueError, IndexError):
+            raise HTTPException(
+                status_code=400, detail=f"Invalid field_path: {update.field_path}")
+
+    new_raw_text = await persist_structured_update(payload.resume_id, structured)
+
+    return ApplyResumeUpdatesResponse(
+        resume_id=payload.resume_id,
+        structured_data=structured,
+        raw_text=new_raw_text,
+    )
+
+
+@app.post("/accept-skill-suggestion", response_model=AcceptSuggestionResponse)
+async def accept_skill_suggestion(
+    payload: AcceptSkillSuggestionRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    resume_doc = await get_owned_resume(payload.resume_id, current_user)
+    if not resume_doc.get("structured_data"):
+        raise HTTPException(
+            status_code=400, detail="This resume has no structured data to update.")
+
+    structured = StructuredResume(**resume_doc["structured_data"])
+
+    # Add to the first skill_group if one exists, else create a default one
+    if structured.skill_groups:
+        if payload.skill not in structured.skill_groups[0].items:
+            structured.skill_groups[0].items.append(payload.skill)
+    else:
+        structured.skill_groups.append(SkillGroup(
+            category="Skills", items=[payload.skill]))
+
+    new_raw_text = await persist_structured_update(payload.resume_id, structured)
+
+    return AcceptSuggestionResponse(
+        resume_id=payload.resume_id,
+        structured_data=structured,
+        raw_text=new_raw_text,
+    )
+
+
+@app.post("/accept-project-suggestion", response_model=AcceptSuggestionResponse)
+async def accept_project_suggestion(
+    payload: AcceptProjectSuggestionRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    resume_doc = await get_owned_resume(payload.resume_id, current_user)
+    if not resume_doc.get("structured_data"):
+        raise HTTPException(
+            status_code=400, detail="This resume has no structured data to update.")
+
+    structured = StructuredResume(**resume_doc["structured_data"])
+    structured.projects.append(ProjectItem(
+        title=payload.title,
+        description=payload.description,
+        technologies=payload.technologies,
+    ))
+
+    new_raw_text = await persist_structured_update(payload.resume_id, structured)
+
+    return AcceptSuggestionResponse(
+        resume_id=payload.resume_id,
+        structured_data=structured,
+        raw_text=new_raw_text,
     )
 
 """

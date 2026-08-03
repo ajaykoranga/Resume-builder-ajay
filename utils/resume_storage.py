@@ -6,6 +6,7 @@ from utils.spilt_text_into_chunks import split_text_into_chunks
 from utils.vectorizer import generate_embeddings_for_chunks
 from db import resumes_collection
 from schemas.resume_structure import StructuredResume
+from utils.resume_formatter import format_structured_resume
 
 
 async def save_resume_version(
@@ -74,3 +75,32 @@ async def list_versions(parent_resume_id: str) -> list[dict]:
     """
     cursor = resumes_collection.find({"parent_resume_id": parent_resume_id})
     return await cursor.to_list(length=None)
+
+
+async def persist_structured_update(resume_id: str, structured: StructuredResume) -> str:
+    """
+    Regenerates raw_text from structured_data (deterministic formatter),
+    re-chunks and re-embeds it, and writes both back onto the SAME resume
+    document in place. Shared by every endpoint that edits an existing
+    resume's structured_data (apply-resume-updates, accept-skill-suggestion,
+    accept-project-suggestion) so this sequence lives in exactly one place
+    instead of being copy-pasted three times.
+    Returns the new raw_text.
+    """
+    new_raw_text = format_structured_resume(structured)
+    new_chunks = split_text_into_chunks(
+        new_raw_text, chunk_size=500, chunk_overlap=100)
+    new_vectors = generate_embeddings_for_chunks(new_chunks)
+
+    await resumes_collection.update_one(
+        {"_id": resume_id},
+        {"$set": {
+            "structured_data": structured.model_dump(),
+            "raw_text": new_raw_text,
+            "chunks": [
+                {"index": c.chunk_index, "text": c.text, "embedding": v}
+                for c, v in zip(new_chunks, new_vectors)
+            ],
+        }},
+    )
+    return new_raw_text
