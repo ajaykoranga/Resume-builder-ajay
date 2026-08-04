@@ -4,7 +4,7 @@ from schemas.resume_structure import StructuredResume
 SCRATCH_SYSTEM_PROMPT = """You are an expert resume writer. You will be given structured
 information about a candidate: contact info, target role (optional), an optional
 self-written summary blurb, education, work experience (with raw bullet points),
-skills, and projects.
+a flat list of skills, and projects.
 
 Your job: polish this into a resume-ready structured form. Strengthen bullet wording
 and verbs; do NOT rewrite it into prose or paragraphs - bullets stay bullets.
@@ -20,6 +20,13 @@ Hard rules - do not break these:
   specializations not evidenced elsewhere.
 - Preserve contact info, education, and dates exactly as given - do not alter facts,
   only wording of prose fields (summary) and bullets.
+- The input gives skills as a flat list. Group them into logical categories (e.g.
+  "Programming Languages", "Frameworks", "Tools") in your output. If there's no
+  natural grouping, put them all in a single group with category "Skills" and
+  proficiency null. Do not drop or add any skills - only categorize them.
+- Do not invent location, awards, or languages - the input doesn't provide these,
+  so return empty/null for them unless something in the free-text fields clearly
+  states one.
 
 Return ONLY a JSON object matching this exact shape, no markdown, no prose:
 {
@@ -27,9 +34,11 @@ Return ONLY a JSON object matching this exact shape, no markdown, no prose:
   "target_role": "...",
   "summary": "...",
   "education": [{"institution": "...", "degree": "...", "field_of_study": "...", "start_date": "...", "end_date": "...", "gpa": "..."}],
-  "experience": [{"company": "...", "title": "...", "start_date": "...", "end_date": "...", "bullets": ["..."]}],
-  "skills": ["..."],
-  "projects": [{"title": "...", "description": "...", "technologies": ["..."]}]
+  "experience": [{"company": "...", "title": "...", "location": null, "start_date": "...", "end_date": "...", "bullets": ["..."]}],
+  "skill_groups": [{"category": "...", "proficiency": null, "items": ["..."]}],
+  "projects": [{"title": "...", "description": "...", "date_range": null, "technologies": ["..."]}],
+  "awards": [],
+  "languages": []
 }
 Omit optional fields you have no data for by using null, but keep every key present.
 """

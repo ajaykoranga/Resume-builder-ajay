@@ -42,6 +42,7 @@ from utils.resume_field_locator import locate_field_path
 from utils.resume_field_locator import apply_field_update
 from utils.resume_storage import persist_structured_update
 
+
 # --- Pydantic Schemas ---
 from schemas import (
     ExperienceRequest,
@@ -87,6 +88,11 @@ from schemas import (
     AwardItem,
     LanguageItem
 )
+
+import base64
+
+MAX_PHOTO_BYTES = 2 * 1024 * 1024  # 2MB cap - keeps Mongo docs small
+ALLOWED_PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 app = FastAPI()
 ai_client = AsyncGroq()
@@ -487,6 +493,21 @@ async def upload_resume(
         raise HTTPException(
             status_code=400, detail="Unsupported file type. Please upload a PDF or DOCX file.")
 
+    # Strip null bytes and other control characters that pypdf sometimes
+    # injects when a PDF uses custom glyphs/ligatures (e.g. "+" rendered via
+    # a symbol font comes back as "\x00"). Left in, these corrupt the text
+    # the LLM sees and measurably increase extraction failures.
+    extracted_text = extracted_text.replace("\x00", "")
+    extracted_text = "".join(
+        ch for ch in extracted_text if ch == "\n" or ch == "\t" or ord(ch) >= 32
+    )
+    print(
+        f"[DEBUG] Contains null byte after cleaning: {chr(0) in extracted_text}")
+
+    if not extracted_text.strip():
+        raise HTTPException(
+            status_code=422, detail="Could not extract any text from this file.")
+
     # NEW: extract structure from the messy parsed text, then regenerate
     # raw_text canonically from that structure instead of storing the raw
     # PDF/DOCX extraction verbatim (which is often poorly spaced/wrapped).
@@ -509,10 +530,6 @@ async def upload_resume(
         structured_data=structured,
     )
 
-    # NOTE: this now uses save_resume_version() instead of the old inline
-    # insert_one() block, matching how /generate-targeted-resume already
-    # works - removes the duplicated chunk/embed/insert logic that used to
-    # live here separately.
     return {
         "resume_id": saved["resume_id"],
         "filename": filename,
@@ -619,6 +636,63 @@ async def accept_project_suggestion(
 
     return AcceptSuggestionResponse(
         resume_id=payload.resume_id,
+        structured_data=structured,
+        raw_text=new_raw_text,
+    )
+
+
+@app.post("/resumes/{resume_id}/photo", response_model=AcceptSuggestionResponse)
+async def upload_resume_photo(
+    resume_id: str,
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+):
+    resume_doc = await get_owned_resume(resume_id, current_user)
+    if not resume_doc.get("structured_data"):
+        raise HTTPException(
+            status_code=400, detail="This resume has no structured data to attach a photo to.")
+
+    if file.content_type not in ALLOWED_PHOTO_TYPES:
+        raise HTTPException(
+            status_code=400, detail="Photo must be a JPEG, PNG, or WEBP image.")
+
+    photo_bytes = await file.read()
+    if len(photo_bytes) > MAX_PHOTO_BYTES:
+        raise HTTPException(
+            status_code=400, detail="Photo must be under 2MB.")
+
+    encoded = base64.b64encode(photo_bytes).decode("utf-8")
+    data_uri = f"data:{file.content_type};base64,{encoded}"
+
+    structured = StructuredResume(**resume_doc["structured_data"])
+    structured.contact.photo_url = data_uri
+
+    new_raw_text = await persist_structured_update(resume_id, structured)
+
+    return AcceptSuggestionResponse(
+        resume_id=resume_id,
+        structured_data=structured,
+        raw_text=new_raw_text,
+    )
+
+
+@app.delete("/resumes/{resume_id}/photo", response_model=AcceptSuggestionResponse)
+async def remove_resume_photo(
+    resume_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    resume_doc = await get_owned_resume(resume_id, current_user)
+    if not resume_doc.get("structured_data"):
+        raise HTTPException(
+            status_code=400, detail="This resume has no structured data.")
+
+    structured = StructuredResume(**resume_doc["structured_data"])
+    structured.contact.photo_url = None
+
+    new_raw_text = await persist_structured_update(resume_id, structured)
+
+    return AcceptSuggestionResponse(
+        resume_id=resume_id,
         structured_data=structured,
         raw_text=new_raw_text,
     )

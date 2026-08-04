@@ -17,6 +17,7 @@ class ContactInfo(BaseModel):
     location: Optional[str] = None
     linkedin: Optional[str] = None
     portfolio: Optional[str] = None
+    photo_url: Optional[str] = None
 
 
 class EducationItem(BaseModel):

@@ -13,7 +13,11 @@ For every issue, you MUST include the exact original line/bullet from the resume
 text that the issue refers to, copied verbatim, in "original_text". This is required
 so the specific line can be rewritten later - do not paraphrase or summarize it.
 
-Return ONLY a JSON object with this exact shape, no markdown, no prose:
+You MUST respond with ONLY a single valid JSON object - no prose before or after it,
+no markdown code fences, no explanations. Your entire response must be parseable by
+json.loads(). If you are unsure, still return valid JSON with your best-effort scores.
+
+Return ONLY a JSON object with this exact shape:
 {
   "clarity_score": <int 0-100>,
   "impact_score": <int 0-100>,
@@ -30,29 +34,43 @@ Return ONLY a JSON object with this exact shape, no markdown, no prose:
 """
 
 
-async def run_llm_checks(ai_client, raw_text: str) -> dict:
+async def run_llm_checks(ai_client, raw_text: str, max_retries: int = 2) -> dict:
     """
     Sends the full raw resume text to Groq once and asks it to judge clarity
-    and impact only - the two categories that need human-like judgment rather
-    than pattern matching. Rule-based checks (rule_checks.py) cover everything
-    that can be verified deterministically, so this prompt stays narrow and
-    cheap rather than asking the model to "find everything wrong."
+    and impact only. Retries on malformed JSON output (a known intermittent
+    failure mode of Groq's JSON mode on longer inputs) before falling back
+    to safe defaults rather than 500ing the whole /analyze-resume endpoint.
     """
-    response = await ai_client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        temperature=0.2,
-        response_format={"type": "json_object"},
-        messages=[
-            {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
-            {"role": "user", "content": f"Resume text:\n\n{raw_text}"},
-        ],
-    )
+    last_error = None
 
-    data = json.loads(response.choices[0].message.content)
+    for attempt in range(max_retries + 1):
+        try:
+            response = await ai_client.chat.completions.create(
+                model="llama-3.3-70b-versatile",
+                temperature=0.2,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
+                    {"role": "user", "content": f"Resume text:\n\n{raw_text}"},
+                ],
+            )
+            data = json.loads(response.choices[0].message.content)
+            return {
+                "clarity_score": int(data.get("clarity_score", 50)),
+                "impact_score": int(data.get("impact_score", 50)),
+                "issues": data.get("issues", []),
+            }
+        except Exception as e:
+            last_error = e
+            print(f"[WARN] run_llm_checks attempt {attempt + 1} failed: {e}")
+            continue
 
-    # Defensive defaults in case the model omits a key
+    # All retries exhausted - fail soft instead of 500ing /analyze-resume.
+    # Rule-based checks still ran fine, so the user still gets a partial result.
+    print(
+        f"[ERROR] run_llm_checks giving up after {max_retries + 1} attempts: {last_error}")
     return {
-        "clarity_score": int(data.get("clarity_score", 50)),
-        "impact_score": int(data.get("impact_score", 50)),
-        "issues": data.get("issues", []),
+        "clarity_score": 50,
+        "impact_score": 50,
+        "issues": [],
     }

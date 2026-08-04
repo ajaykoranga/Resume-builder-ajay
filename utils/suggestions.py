@@ -21,6 +21,10 @@ Other rules:
   gaps, not restatements of existing strengths.
 - 3-5 skill suggestions and 2-3 project suggestions is a good target range.
 
+You MUST respond with ONLY a single valid JSON object - no prose before or after it,
+no markdown code fences, no explanations. Your entire response must be parseable by
+json.loads().
+
 Return ONLY a JSON object of this exact shape, no markdown, no prose:
 {
   "suggested_skills": [
@@ -33,33 +37,44 @@ Return ONLY a JSON object of this exact shape, no markdown, no prose:
 """
 
 
-async def suggest_additions(ai_client, raw_text: str) -> dict:
+async def suggest_additions(ai_client, raw_text: str, max_retries: int = 2) -> dict:
     """
     Suggests skills/projects the candidate does NOT currently have, inferred from
     their existing resume (field, seniority, tech stack) - general "strengthen this
     resume" suggestions, not tied to any specific target role.
 
-    This is fundamentally different from enhancement.py and targeted_generation.py:
-    those two only ever rephrase/reorder things already true about the candidate.
-    This is the first endpoint asking the LLM to propose things that AREN'T true yet -
-    which is exactly why the prompt spends most of its length on framing rules rather
-    than task instructions. A badly-worded suggestion here could read as (or get
-    copy-pasted as) a false claim of experience, which is a real risk this prompt is
-    written specifically to avoid.
+    Retries on malformed JSON output (Groq's JSON mode is intermittently flaky on
+    longer inputs) before falling back to empty suggestions rather than 500ing
+    the whole /suggest-additions endpoint.
     """
-    response = await ai_client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        temperature=0.4,
-        response_format={"type": "json_object"},
-        messages=[
-            {"role": "system", "content": SUGGESTIONS_SYSTEM_PROMPT},
-            {"role": "user", "content": f"Resume text:\n\n{raw_text}"},
-        ],
-    )
+    last_error = None
 
-    data = json.loads(response.choices[0].message.content)
+    for attempt in range(max_retries + 1):
+        try:
+            response = await ai_client.chat.completions.create(
+                model="llama-3.3-70b-versatile",
+                temperature=0.4,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": SUGGESTIONS_SYSTEM_PROMPT},
+                    {"role": "user", "content": f"Resume text:\n\n{raw_text}"},
+                ],
+            )
+            data = json.loads(response.choices[0].message.content)
+            return {
+                "suggested_skills": data.get("suggested_skills", []),
+                "suggested_projects": data.get("suggested_projects", []),
+            }
+        except Exception as e:
+            last_error = e
+            print(
+                f"[WARN] suggest_additions attempt {attempt + 1} failed: {e}")
+            continue
 
+    # All retries exhausted - fail soft instead of 500ing /suggest-additions.
+    print(
+        f"[ERROR] suggest_additions giving up after {max_retries + 1} attempts: {last_error}")
     return {
-        "suggested_skills": data.get("suggested_skills", []),
-        "suggested_projects": data.get("suggested_projects", []),
+        "suggested_skills": [],
+        "suggested_projects": [],
     }
